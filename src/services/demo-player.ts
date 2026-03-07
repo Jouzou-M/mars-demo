@@ -149,6 +149,9 @@ export function playDemoScript(
 function processStepContent(step: AgentStep): void {
   const agent = useAgentStore.getState;
   const chat = useChatStore.getState;
+  // NOTE: These are intentional function references (not calls).
+  // Each agent()/chat() call gets fresh state from Zustand, which is
+  // correct for synchronous processing where state mutates between calls.
 
   // Update agent status
   if (step.agent === 'ecommerce' || step.agent === 'courier') {

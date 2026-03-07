@@ -5,16 +5,39 @@ import type {
   ResolutionPath,
   AgentResponse,
 } from '../../types';
-import type { AIProvider, SessionContext, EcomAgentPayload, CourierAgentPayload, ResolutionContext } from './provider';
+import type {
+  AIProvider,
+  SessionContext,
+  EcomAgentPayload,
+  CourierAgentPayload,
+  NegotiationPayload,
+  NegotiationResponse,
+  SynthesisPayload,
+  ResolutionContext,
+} from './provider';
 import {
   CLASSIFIER_SYSTEM_PROMPT,
   buildEcomPrompt,
   buildCourierPrompt,
+  buildEcomNegotiationPrompt,
+  buildCourierNegotiationPrompt,
   buildSynthesisPrompt,
   buildResolutionPrompt,
 } from './prompts';
 import { PATHS } from '../../data';
 import { formatCurrency } from '../../utils/formatCurrency';
+import {
+  getCustomerOrders,
+  getProduct,
+  checkInventory,
+  getApplicablePolicies,
+  calculateFraudIndicators,
+  getDriver,
+  getSLA,
+  assessDeliveryRisk,
+  DELIVERY_ZONES,
+  ROUTE_PERFORMANCE,
+} from '../../data/database';
 
 export class GeminiProvider implements AIProvider {
   private client: GoogleGenAI;
@@ -24,87 +47,208 @@ export class GeminiProvider implements AIProvider {
     this.client = new GoogleGenAI({ apiKey });
   }
 
-  async classify(message: string, _context: SessionContext): Promise<ClassificationResult> {
+  private async callJSON<T>(systemPrompt: string, userMessage: string): Promise<T> {
     const response = await this.client.models.generateContent({
       model: this.model,
-      contents: `Customer message: "${message}"`,
+      contents: userMessage,
       config: {
-        systemInstruction: CLASSIFIER_SYSTEM_PROMPT,
+        systemInstruction: systemPrompt,
         responseMimeType: 'application/json',
       },
     });
-    return JSON.parse(response.text ?? '{}') as ClassificationResult;
+    const text = response.text ?? '{}';
+    return JSON.parse(text) as T;
+  }
+
+  private async callText(systemPrompt: string, userMessage: string): Promise<string> {
+    const response = await this.client.models.generateContent({
+      model: this.model,
+      contents: userMessage,
+      config: {
+        systemInstruction: systemPrompt,
+      },
+    });
+    return response.text ?? '';
+  }
+
+  async classify(message: string, _context: SessionContext): Promise<ClassificationResult> {
+    return this.callJSON<ClassificationResult>(
+      CLASSIFIER_SYSTEM_PROMPT,
+      `Customer message: "${message}"`,
+    );
   }
 
   async runEcommerceAgent(payload: EcomAgentPayload): Promise<AgentResponse> {
+    // Build rich context from TechMart database
     const customerData = JSON.stringify(payload.customer, null, 2);
     const orderData = JSON.stringify(payload.order, null, 2);
-    const systemPrompt = buildEcomPrompt(customerData, orderData);
 
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: `Customer complaint: "${payload.customerMessage}"`,
-      config: {
-        systemInstruction: systemPrompt,
-        responseMimeType: 'application/json',
-      },
-    });
-    return JSON.parse(response.text ?? '{}') as AgentResponse;
+    const sku = payload.order.items[0]?.sku;
+    const product = sku ? getProduct(sku) : null;
+    const inventory = sku ? checkInventory(sku) : [];
+    const inventoryData = product
+      ? `Product: ${product.name} (${product.sku})\nStock: ${inventory.map(i => `${i.warehouse}: ${i.quantity_available} available`).join(', ')}\nReturn window: ${product.return_window_days} days\nWarranty: ${product.warranty_months} months`
+      : 'No product data available';
+
+    const fraudIndicators = calculateFraudIndicators(payload.customer);
+    const fraudData = `Risk level: ${fraudIndicators.risk_level}\nFlags: ${fraudIndicators.flags.length > 0 ? fraudIndicators.flags.join('; ') : 'None'}`;
+
+    // Get applicable policies based on likely claim type
+    const allPolicies = [
+      ...getApplicablePolicies('Stolen'),
+      ...getApplicablePolicies('Damaged'),
+      ...getApplicablePolicies('Wrong Item'),
+      ...getApplicablePolicies('Late'),
+      ...getApplicablePolicies('Refunds'),
+      ...getApplicablePolicies('Compensation'),
+      ...getApplicablePolicies('Fraud'),
+    ];
+    const policyData = allPolicies.map(p => `[${p.id}] ${p.rule}`).join('\n');
+
+    // Get order history
+    const priorOrders = getCustomerOrders(payload.customer.customer_id);
+    const orderHistory = priorOrders.length > 1
+      ? `\nOrder history: ${priorOrders.length} total orders`
+      : '';
+
+    const systemPrompt = buildEcomPrompt(
+      customerData + orderHistory,
+      orderData,
+      inventoryData,
+      policyData,
+      fraudData,
+    );
+
+    return this.callJSON<AgentResponse>(
+      systemPrompt,
+      `Customer complaint: "${payload.customerMessage}"`,
+    );
   }
 
   async runCourierAgent(payload: CourierAgentPayload): Promise<AgentResponse> {
+    // Build rich context from SwiftShip database
     const trackingData = JSON.stringify(payload.tracking, null, 2);
-    const systemPrompt = buildCourierPrompt(trackingData);
 
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: `Customer complaint: "${payload.customerMessage}"`,
-      config: {
-        systemInstruction: systemPrompt,
-        responseMimeType: 'application/json',
-      },
-    });
-    return JSON.parse(response.text ?? '{}') as AgentResponse;
+    const driver = getDriver(payload.tracking.driver.driver_id);
+    const driverData = driver
+      ? `Driver: ${driver.name} (${driver.driver_id})\nExperience: ${driver.years_experience} years\nTotal deliveries: ${driver.total_deliveries}\nIncident rate: ${driver.incident_rate}%\nComplaints (90d): ${driver.complaints_last_90d}\nDamage reports: ${driver.damage_reports}\nCustomer rating: ${driver.customer_rating}/5\nStatus: ${driver.status}`
+      : `Driver: ${payload.tracking.driver.driver_id}\nIncident rate: ${payload.tracking.driver.incident_rate}%`;
+
+    const sla = getSLA(payload.order.shipping_method);
+    const slaData = sla
+      ? `Service: ${sla.service_level}\nMax transit: ${sla.max_transit_days} day(s)\nGuaranteed: ${sla.guaranteed}\nPenalty per breach: ${formatCurrency(sla.carrier_penalty_per_breach)}\nDescription: ${sla.description}`
+      : 'No SLA data';
+
+    const risk = assessDeliveryRisk(payload.tracking);
+    const riskData = `Overall risk: ${risk.overall_risk}\nFactors: ${risk.factors.length > 0 ? risk.factors.join('; ') : 'None identified'}`;
+
+    const zone = DELIVERY_ZONES.find(z =>
+      payload.tracking.route_risk.area_classification === z.classification
+    );
+    const zoneData = zone
+      ? `Zone: ${zone.area_name}\nClassification: ${zone.classification}\nTheft rate: ${zone.theft_frequency}/1000\nSignature required above: ${formatCurrency(zone.requires_signature_above)}\nSafe place allowed: ${zone.safe_place_allowed}\nNotes: ${zone.notes}`
+      : `Area classification: ${payload.tracking.route_risk.area_classification}\nTheft frequency: ${payload.tracking.route_risk.theft_frequency}/1000`;
+
+    const routePerf = ROUTE_PERFORMANCE.find(r =>
+      r.route.includes(payload.order.warehouse_origin.split('-')[0])
+    );
+    const routeData = routePerf
+      ? `Route: ${routePerf.route}\nDeliveries (30d): ${routePerf.total_deliveries_30d}\nOn-time: ${routePerf.on_time_pct}%\nDamage rate: ${routePerf.damage_pct}%\nTheft claims: ${routePerf.theft_claims_pct}%\nTop issue: ${routePerf.top_issue}`
+      : 'No route performance data available';
+
+    const systemPrompt = buildCourierPrompt(
+      trackingData,
+      driverData,
+      zoneData,
+      slaData,
+      routeData,
+      riskData,
+    );
+
+    return this.callJSON<AgentResponse>(
+      systemPrompt,
+      `Customer complaint: "${payload.customerMessage}"`,
+    );
   }
 
-  async synthesize(
-    ecomFindings: string,
-    courierFindings: string,
-    context: SessionContext,
-  ): Promise<BlendProducts> {
-    const systemPrompt = buildSynthesisPrompt(ecomFindings, courierFindings, context.customerMessage);
+  async negotiateEcom(payload: NegotiationPayload): Promise<NegotiationResponse> {
+    const systemPrompt = buildEcomNegotiationPrompt(
+      payload.ownFindings,
+      payload.otherFindings,
+      payload.customerMessage,
+      payload.customer.name,
+      payload.customer.tier,
+      formatCurrency(payload.customer.lifetime_value),
+    );
 
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: 'Synthesize the findings from both agents.',
-      config: {
-        systemInstruction: systemPrompt,
-        responseMimeType: 'application/json',
-      },
-    });
-    return JSON.parse(response.text ?? '{}') as BlendProducts;
+    const result = await this.callJSON<any>(
+      systemPrompt,
+      'Respond to the courier agent\'s findings and provide your updated assessment.',
+    );
+
+    return {
+      response: result.response_to_courier || result.response || '',
+      liability_view: result.liability_view || 'SHARED',
+      claim_assessment: result.claim_assessment || 'PLAUSIBLE',
+      proposed_action: result.proposed_action || '',
+      commitment: result.financial_commitment || result.commitment || '',
+    };
+  }
+
+  async negotiateCourier(payload: NegotiationPayload): Promise<NegotiationResponse> {
+    const systemPrompt = buildCourierNegotiationPrompt(
+      payload.ownFindings,
+      payload.otherFindings,
+      payload.customerMessage,
+    );
+
+    const result = await this.callJSON<any>(
+      systemPrompt,
+      'Respond to the e-commerce agent\'s findings and provide your updated assessment.',
+    );
+
+    return {
+      response: result.response_to_ecom || result.response || '',
+      liability_view: result.liability_view || 'SHARED',
+      claim_assessment: result.claim_assessment || 'PLAUSIBLE',
+      proposed_action: result.proposed_action || '',
+      commitment: result.logistics_commitment || result.commitment || '',
+    };
+  }
+
+  async synthesize(payload: SynthesisPayload): Promise<BlendProducts> {
+    const systemPrompt = buildSynthesisPrompt(
+      payload.ecomFindings,
+      payload.ecomNegotiation,
+      payload.courierFindings,
+      payload.courierNegotiation,
+      payload.customerMessage,
+    );
+
+    return this.callJSON<BlendProducts>(
+      systemPrompt,
+      'Synthesize both agents\' findings and negotiation into a unified assessment.',
+    );
   }
 
   async generateResolution(path: ResolutionPath, context: ResolutionContext): Promise<string> {
     const pathConfig = PATHS[path];
-    const orderDetails = `${context.order.items[0]?.name} (${formatCurrency(context.order.total_value)})`;
-    const blendSummary = `Validity: ${context.blendProducts.claim_validity}, Liability: ${context.blendProducts.liability}, Evidence: ${context.blendProducts.evidence_consistency_score}`;
+    const orderItems = context.order.items.map(i => `${i.name} (${formatCurrency(i.unit_price)})`).join(', ');
+    const blendSummary = `Validity: ${context.blendProducts.claim_validity}, Liability: ${context.blendProducts.liability}, Evidence consistency: ${context.blendProducts.evidence_consistency_score}, Scenario: ${context.blendProducts.scenario_classification}`;
 
     const systemPrompt = buildResolutionPrompt(
       path,
       pathConfig.name,
       context.customer.name.split(' ')[0],
-      orderDetails,
+      orderItems,
       blendSummary,
+      context.ecomCommitment || 'Standard resolution per policy',
+      context.courierCommitment || 'Standard logistics support',
     );
 
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: 'Generate the customer-facing resolution message.',
-      config: {
-        systemInstruction: systemPrompt,
-      },
-    });
-    return response.text ?? 'Unable to generate resolution. Please try again.';
+    return this.callText(
+      systemPrompt,
+      'Generate the customer-facing resolution message.',
+    );
   }
 }
