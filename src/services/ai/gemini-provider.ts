@@ -39,36 +39,82 @@ import {
   ROUTE_PERFORMANCE,
 } from '../../data/database';
 
+// Models to try in order of preference (separate free-tier quotas)
+const MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash-lite',
+];
+
+const CALL_TIMEOUT_MS = 20_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => { clearTimeout(timer); resolve(val); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
+
 export class GeminiProvider implements AIProvider {
   private client: GoogleGenAI;
-  private model = 'gemini-2.0-flash';
+  private activeModel: string = MODELS[0];
+  private modelLocked = false;
 
   constructor(apiKey: string) {
     this.client = new GoogleGenAI({ apiKey });
   }
 
   private async callJSON<T>(systemPrompt: string, userMessage: string): Promise<T> {
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: userMessage,
-      config: {
-        systemInstruction: systemPrompt,
-        responseMimeType: 'application/json',
-      },
-    });
-    const text = response.text ?? '{}';
+    const text = await this.tryCall(systemPrompt, userMessage, true);
     return JSON.parse(text) as T;
   }
 
   private async callText(systemPrompt: string, userMessage: string): Promise<string> {
-    const response = await this.client.models.generateContent({
-      model: this.model,
-      contents: userMessage,
-      config: {
-        systemInstruction: systemPrompt,
-      },
-    });
-    return response.text ?? '';
+    return this.tryCall(systemPrompt, userMessage, false);
+  }
+
+  private async tryCall(systemPrompt: string, userMessage: string, json: boolean): Promise<string> {
+    const modelsToTry = this.modelLocked ? [this.activeModel] : MODELS;
+    let lastError: any;
+
+    for (const model of modelsToTry) {
+      try {
+        const response = await withTimeout(
+          this.client.models.generateContent({
+            model,
+            contents: userMessage,
+            config: {
+              systemInstruction: systemPrompt,
+              ...(json ? { responseMimeType: 'application/json' } : {}),
+            },
+          }),
+          CALL_TIMEOUT_MS,
+          `Gemini ${model}`,
+        );
+        // Success - lock to this model for the rest of the session
+        if (!this.modelLocked) {
+          this.activeModel = model;
+          this.modelLocked = true;
+          console.log(`[MARS AI] Using model: ${model}`);
+        }
+        return response.text ?? (json ? '{}' : '');
+      } catch (err: any) {
+        lastError = err;
+        const msg = err?.message ?? String(err);
+        console.warn(`[MARS AI] ${model} failed: ${msg}`);
+        // If it's a quota/rate error, try next model
+        if (msg.includes('429') || msg.includes('quota') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('timed out')) {
+          continue;
+        }
+        // For other errors (bad key, network), don't bother trying other models
+        throw err;
+      }
+    }
+    throw lastError ?? new Error('All Gemini models failed');
   }
 
   async classify(message: string, _context: SessionContext): Promise<ClassificationResult> {
@@ -79,7 +125,6 @@ export class GeminiProvider implements AIProvider {
   }
 
   async runEcommerceAgent(payload: EcomAgentPayload): Promise<AgentResponse> {
-    // Build rich context from TechMart database
     const customerData = JSON.stringify(payload.customer, null, 2);
     const orderData = JSON.stringify(payload.order, null, 2);
 
@@ -93,7 +138,6 @@ export class GeminiProvider implements AIProvider {
     const fraudIndicators = calculateFraudIndicators(payload.customer);
     const fraudData = `Risk level: ${fraudIndicators.risk_level}\nFlags: ${fraudIndicators.flags.length > 0 ? fraudIndicators.flags.join('; ') : 'None'}`;
 
-    // Get applicable policies based on likely claim type
     const allPolicies = [
       ...getApplicablePolicies('Stolen'),
       ...getApplicablePolicies('Damaged'),
@@ -105,7 +149,6 @@ export class GeminiProvider implements AIProvider {
     ];
     const policyData = allPolicies.map(p => `[${p.id}] ${p.rule}`).join('\n');
 
-    // Get order history
     const priorOrders = getCustomerOrders(payload.customer.customer_id);
     const orderHistory = priorOrders.length > 1
       ? `\nOrder history: ${priorOrders.length} total orders`
@@ -126,7 +169,6 @@ export class GeminiProvider implements AIProvider {
   }
 
   async runCourierAgent(payload: CourierAgentPayload): Promise<AgentResponse> {
-    // Build rich context from SwiftShip database
     const trackingData = JSON.stringify(payload.tracking, null, 2);
 
     const driver = getDriver(payload.tracking.driver.driver_id);

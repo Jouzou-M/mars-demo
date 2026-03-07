@@ -97,11 +97,18 @@ async function runLiveMode(
   agent().addAgentMessage({ phase: 1, agent: 'system', type: 'thinking', content: 'Analysing customer message with AI classifier...', delay_ms: 0 });
 
   let classification;
+  let aiFailed = false;
   try {
     classification = await ai.classify(message, context);
-  } catch (err) {
-    console.warn('AI classification failed, using keyword fallback:', err);
+  } catch (err: any) {
+    const msg = err?.message ?? String(err);
+    console.warn('AI classification failed, using keyword fallback:', msg);
+    aiFailed = true;
     classification = classifyMessage(message);
+    // If all models are exhausted, tell the user and fall back to demo
+    if (msg.includes('All Gemini models failed') || msg.includes('quota') || msg.includes('429')) {
+      agent().addAgentMessage({ phase: 1, agent: 'system', type: 'thinking', content: 'AI quota exceeded - falling back to demo script with keyword classification...', delay_ms: 0 });
+    }
   }
   if (signal.aborted) return;
 
@@ -115,6 +122,14 @@ async function runLiveMode(
 
   if (!classification.requires_multi_agent) {
     chat().addMessage('system', 'This type of issue is being handled by a single agent. For the full multi-agent demo, try reporting a delivery or product damage issue.');
+    return;
+  }
+
+  // If AI already failed at classification, skip straight to demo script
+  if (aiFailed) {
+    agent().addAgentMessage({ phase: 1, agent: 'system', type: 'thinking', content: 'Switching to demo mode for full agent playback...', delay_ms: 0 });
+    await delay(500, signal);
+    await playDemoScript(scenario.script, signal);
     return;
   }
 
