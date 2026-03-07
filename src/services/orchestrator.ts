@@ -4,7 +4,7 @@ import { useChatStore } from '../store/chatStore';
 import { useAgentStore } from '../store/agentStore';
 import { playDemoScript } from './demo-player';
 import { classifyMessage } from './classifier';
-import { calculateLegitimacy, calculateRelationshipValue, selectPath } from './resolution-engine';
+import { calculateLegitimacy, calculateRelationshipValue, selectPath, composeFallbackResolution } from './resolution-engine';
 import { PATHS } from '../data';
 import { delay } from '../utils/delay';
 import type { AIProvider } from './ai/provider';
@@ -312,8 +312,15 @@ async function runLiveMode(
       courierCommitment: `${courierNegotiation.proposed_action}. ${courierNegotiation.commitment}`,
     });
   } catch (err) {
-    console.warn('Resolution generation failed:', err);
-    resolutionText = `Thank you for your patience, ${context.customer.name.split(' ')[0]}. We've thoroughly reviewed your case and our team is now processing the next steps. You'll receive an email shortly with the full details of your resolution, including any actions we're taking and what to expect next. If you have any questions in the meantime, please don't hesitate to reach out.`;
+    console.warn('Resolution generation failed, using composed fallback:', err);
+    resolutionText = composeFallbackResolution(
+      path,
+      context.customer,
+      context.order,
+      blendProducts,
+      ecomNegotiation.proposed_action,
+      courierNegotiation.proposed_action,
+    );
   }
   if (signal.aborted) return;
 
