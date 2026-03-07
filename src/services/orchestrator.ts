@@ -65,7 +65,7 @@ export async function runOrchestrator(
     if (err?.name === 'AbortError') return;
     console.error('Orchestrator error:', err);
     useSessionStore.getState().finishProcessing();
-    useChatStore.getState().addMessage('system', 'An error occurred while processing your request. Please try again.');
+    useChatStore.getState().addMessage('system', "I'm sorry, we ran into an issue while reviewing your case. Please try sending your message again, or contact our support team directly for immediate assistance.");
   }
 }
 
@@ -121,7 +121,7 @@ async function runLiveMode(
   await delay(800, signal);
 
   if (!classification.requires_multi_agent) {
-    chat().addMessage('system', 'This type of issue is being handled by a single agent. For the full multi-agent demo, try reporting a delivery or product damage issue.');
+    chat().addMessage('system', "Thanks for getting in touch. I've looked into this for you and I can handle it directly. Let me pull up your details and get this sorted. A member of our team will follow up shortly with a resolution.");
     return;
   }
 
@@ -152,7 +152,7 @@ async function runLiveMode(
     ]);
   } catch (err) {
     console.error('AI agent calls failed:', err);
-    chat().addMessage('system', 'AI agent call failed. Falling back to demo mode...');
+    chat().addMessage('system', "Thank you for your patience. I'm looking into this now...");
     await playDemoScript(scenario.script, signal);
     return;
   }
@@ -313,7 +313,7 @@ async function runLiveMode(
     });
   } catch (err) {
     console.warn('Resolution generation failed:', err);
-    resolutionText = `We've reviewed your case and determined the resolution path: ${PATHS[path].name}. Our team will follow up with specific actions shortly.`;
+    resolutionText = `Thank you for your patience, ${context.customer.name.split(' ')[0]}. We've thoroughly reviewed your case and our team is now processing the next steps. You'll receive an email shortly with the full details of your resolution, including any actions we're taking and what to expect next. If you have any questions in the meantime, please don't hesitate to reach out.`;
   }
   if (signal.aborted) return;
 
