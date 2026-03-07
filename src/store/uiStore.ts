@@ -14,7 +14,7 @@ interface UIState {
 
 export const useUIStore = create<UIState>((set) => ({
   settingsOpen: false,
-  apiKey: null,
+  apiKey: 'AIzaSyDzT7ZGsk5vFBJb5OtbHmqVZLqpHXsXjyc',
   expandedCards: new Set(),
   animationSpeed: 1.0,
 

@@ -23,7 +23,7 @@ interface SessionState {
 }
 
 export const useSessionStore = create<SessionState>((set) => ({
-  mode: 'demo',
+  mode: 'live',
   currentPhase: 0,
   selectedScenarioId: null,
   isProcessing: false,
