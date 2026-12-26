@@ -1,73 +1,35 @@
-# React + TypeScript + Vite
+# MARS: Multi-Agent Resolution System
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Two AI agents, one for an online shop and one for its courier, work a customer's delivery complaint together and agree on a fair response. Built as the main deliverable of my Design Thinking for AI coursework (MSc AI, Imperial College London), around a framework we called the Three-B Resolution Architecture.
 
-Currently, two official plugins are available:
+**[Try the live demo](https://jouzou-m.github.io/mars-demo/)**. All customers, orders and companies are made up.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## What happens when a customer writes in
 
-## React Compiler
+1. **Read the message.** A keyword classifier decides whether it is a complaint or a question, whether it is about the delivery or the product, and how upset the customer is. Delivery complaints, and product complaints with signs of transit damage, go to both agents.
+2. **Each agent checks its own records, at the same time.** The shop agent reads the customer's profile and order (TechMart); the courier agent reads the tracking history (SwiftShip). Each writes up its findings and a recommendation.
+3. **They negotiate.** Each agent sees the other's findings, then states who it thinks is liable, how believable the claim is, and what it commits to do.
+4. **One joint verdict.** A synthesis step merges both sides into one structured result: is the claim plausible, suspicious or confirmed; who is liable; how consistent the evidence is; how urgent it is; and what kind of case it is (stolen, damaged, wrong item, late, misdelivered, suspected fraud).
+5. **Pick the response.** A 2x2 decision matrix crosses how legitimate the claim looks with how valuable the customer relationship is (loyalty tier, lifetime value, fraud risk) and picks one of four paths:
+   - **A, Full Flex:** instant, generous fix, no proof asked.
+   - **B, Trust Extension:** benefit of the doubt, with soft safeguards.
+   - **C, Standard:** by the book, as policy says.
+   - **D, Protective Caution:** proof required first; account flagged.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+   The customer gets a reply written for that path.
 
-## Expanding the ESLint configuration
+The screen shows all of this live: the customer's chat on one side, the two agents' reasoning in columns, and the decision matrix lighting up.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## Two modes
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+- **Demo:** five scripted cases play out with no API key, one for each path and more: a stolen parcel from a loyal customer (A), a damaged mug set (B), a late laptop delivery for a top-tier customer (A), a wrong item (C), and a stolen-parcel claim from a high fraud-risk account (D).
+- **Live AI:** the same pipeline runs on Google Gemini. Paste your own Gemini API key in Settings. Without a key it falls back to Demo.
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+## Run it
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+    npm install
+    npm run dev
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Built with
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+React 19, TypeScript, Vite, Tailwind CSS, Zustand (state), Google Gemini (`@google/genai`).
